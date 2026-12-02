@@ -1,0 +1,310 @@
+"""데이터셋 설계 반박 반복을 Anthropic API로 돌린다.
+
+계획기(Claude Opus 5.5)가 비슷한 모델 사례를 웹 검색으로 확인해 명세를 쓰고,
+반박자(Claude Sonnet 5.5, 라운드마다 새 대화)가 치명적 결함을 찾고,
+계획기가 재반박·자기 반박·명세 수정을 한다. 치명적 결함 없는 라운드가 연속 --needed번이면 멈춘다.
+
+  python debate.py --brief brief.md --out <폴더> [--max-rounds 10] [--needed 3] [--dry-run]
+
+brief.md: 모델이 하는 일(1단계), 지금 데이터 측정(4단계), 알고 있는 제약을 적은 글.
+결과: <폴더>/report.md(7단계 보고서), <폴더>/log.jsonl(모든 호출 원문), <폴더>/usage.json(토큰 사용량)
+
+인증: 환경 변수 ANTHROPIC_API_KEY(이름이 다르면 --key-env로 지정).
+API 주소는 https://api.anthropic.com 으로 고정(ANTHROPIC_BASE_URL이 다른 곳을 가리켜도 따르지 않음).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+PLANNER_MODEL = "claude-opus-5-5"
+CRITIC_MODEL = "claude-sonnet-5-5"
+API_BASE = "https://api.anthropic.com"
+BETAS = ["server-side-fallback-2026-07-01"]  # 안전 분류기가 거절하면 서버가 다른 모델로 이어서 처리
+WEB_SEARCH = {"type": "web_search_20260209", "name": "web_search", "max_uses": 8}
+PERSONAS = [
+    "머신러닝 실무자(학습이 실제로 돌아가는지, 무엇을 배우게 되는지)",
+    "평가·통계 전문가(검증 방식, 누수, 표본 수, 지표가 쓰임과 맞는지)",
+    "그 분야 전문가(이 문제에서 실제로 무엇이 성패를 가르는지)",
+    "데이터 수집·라벨링 담당(라벨을 실제로 그렇게 만들 수 있는지, 편향이 어디서 끼는지)",
+    "배포 후 망가지는 장면을 상상하는 사람(이 데이터로 학습한 모델이 실전에서 어떻게 틀리는지)",
+]
+SKILL_DIR = Path(__file__).resolve().parent.parent
+
+FATAL_DEF = (
+    "치명적 결함은 데이터셋 결정에 걸린 것만 해당한다: 데이터 구성(정답만인가 실패 포함인가, 무엇을 모으나), 라벨 정의, "
+    "학습·평가 분할과 누수, 불균형 처리, 평가 지표가 실제 쓰임과 맞는가, 독립 표본 수. "
+    "체결·시뮬레이터 구현, 운영 절차, 배포 관문, 모델 구조, 특징 가공 세부 같은 주변 시스템의 결함은 아무리 커도 MAJOR 이하로 적는다"
+    "(보고서의 '남은 위험'으로 간다). 이미 명세에 반영된 내용을 더 자세히 하라는 지적도 치명적이 아니다. "
+    "그 범위 안에서: 이대로 학습하면 모델이 본래 쓰임에서 실패하거나, 평가가 그 실패를 못 잡게 만드는 결함. "
+    "예: 결정에 필요한 상태·라벨이 데이터에 없음, 라벨이 엉뚱한 양을 잼, 학습·평가 누수, 불균형으로 신호가 묻힘, "
+    "배포 분포와 다름, 독립 표본이 너무 적어 외우기만 함, 평가 지표가 실제 쓰임(예: 같은 상황의 후보끼리 비교)과 다름. "
+    "비율·하이퍼파라미터 같은 조정 문제와 효율 문제는 치명적이지 않다. "
+    "과제 설명에 확정된 쓰임·범위가 있으면 그 범위 안의 결함만 치명적이다. 범위 밖(확정하지 않은 다른 쓰임, "
+    "범위 밖으로 정한 위험)의 결함은 MAJOR 이하로 적는다."
+)
+
+
+def obj(props: dict, req: list) -> dict:
+    return {"type": "object", "properties": props, "required": req, "additionalProperties": False}
+
+
+S = {"type": "string"}
+DRAFT_SCHEMA = obj({
+    "decision": S, "job": S,
+    "precedents": {"type": "array", "items": obj(
+        {k: S for k in ("name", "similarity", "data", "labels", "imbalance", "source")},
+        ["name", "similarity", "data", "labels", "imbalance", "source"])},
+    "spec": S, "pilot": S,
+}, ["decision", "job", "precedents", "spec", "pilot"])
+CRITIC_SCHEMA = obj({
+    "precedent_review": S,
+    "flaws": {"type": "array", "items": obj({
+        "severity": {"type": "string", "enum": ["FATAL", "MAJOR", "MINOR"]},
+        "title": S, "what_breaks": S, "failure_scenario": S, "evidence": S, "reraises": S,
+    }, ["severity", "title", "what_breaks", "failure_scenario", "evidence", "reraises"])},
+    "riskiest_assumption": S,
+}, ["precedent_review", "flaws", "riskiest_assumption"])
+REVISE_SCHEMA = obj({
+    "responses": {"type": "array", "items": obj({
+        "title": S, "decision": {"type": "string", "enum": ["accept", "reject"]}, "reason": S,
+    }, ["title", "decision", "reason"])},
+    "self_attack": obj({"weakest_assumption": S, "found_fatal": {"type": "boolean"}, "description": S},
+                       ["weakest_assumption", "found_fatal", "description"]),
+    "decision": S, "spec": S, "pilot": S, "changelog": S,
+}, ["responses", "self_attack", "decision", "spec", "pilot", "changelog"])
+
+
+class Runner:
+    def __init__(self, out: Path, dry: bool, key: str | None):
+        self.out = out
+        self.dry = dry
+        self.usage = {"planner": {"in": 0, "out": 0, "calls": 0}, "critic": {"in": 0, "out": 0, "calls": 0}}
+        if not dry:
+            import anthropic  # noqa: PLC0415
+
+            self.anthropic = anthropic
+            self.client = anthropic.Anthropic(base_url=API_BASE, api_key=key)
+
+    def log(self, rec: dict):
+        with open(self.out / "log.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    def call(self, role: str, system: str, user: str, schema: dict, web: bool, effort: str) -> dict | None:
+        model = PLANNER_MODEL if role == "planner" else CRITIC_MODEL
+        if self.dry:
+            self.log({"role": role, "model": model, "dry_run": True, "system": system, "user": user})
+            print(f"[시험 모드] {role}({model}) 프롬프트 {len(system) + len(user):,}자", flush=True)
+            return None
+        messages = [{"role": "user", "content": user}]
+        kwargs = dict(model=model, max_tokens=64000, betas=BETAS, fallbacks="default", system=system,
+                      thinking={"type": "adaptive"},
+                      output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}})
+        if web:
+            kwargs["tools"] = [WEB_SEARCH]
+        for _ in range(8):
+            try:
+                with self.client.beta.messages.stream(messages=messages, **kwargs) as stream:
+                    msg = stream.get_final_message()
+            except self.anthropic.RateLimitError as e:
+                wait = int(e.response.headers.get("retry-after", "30"))
+                print(f"  요청 한도: {wait}초 기다림", flush=True)
+                time.sleep(wait)
+                continue
+            u = self.usage[role]
+            u["in"] += msg.usage.input_tokens
+            u["out"] += msg.usage.output_tokens
+            u["calls"] += 1
+            self.log({"role": role, "model": msg.model, "stop_reason": msg.stop_reason,
+                      "content": [b.to_dict() for b in msg.content], "request_id": getattr(msg, "_request_id", None),
+                      "id": msg.id})
+            if msg.stop_reason == "pause_turn":  # 웹 검색이 길어 멈추면 이어서 보낸다
+                messages = messages + [{"role": "assistant", "content": msg.content}]
+                continue
+            if msg.stop_reason == "refusal":
+                raise RuntimeError(f"{role} 호출이 거절됨: {getattr(msg.stop_details, 'category', None)}")
+            if msg.stop_reason == "max_tokens":
+                raise RuntimeError(f"{role} 출력이 max_tokens에서 잘림")
+            texts = [b.text for b in msg.content if b.type == "text"]
+            if not texts:
+                raise RuntimeError(f"{role} 응답에 글이 없음")
+            return json.loads(texts[-1])
+        raise RuntimeError(f"{role} 호출이 끝나지 않음")
+
+
+def planner_system() -> str:
+    skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+    prec = (SKILL_DIR / "references" / "precedents.md").read_text(encoding="utf-8")
+    return ("너는 데이터셋 설계를 맡은 계획기다. 아래 스킬 문서의 판단 기준과 함정 목록을 따른다. "
+            "비슷한 모델 사례는 사례집에서 출발하되 웹 검색으로 출처를 확인하고, 확인 못 한 세부는 '확인 안 됨'으로 적는다. "
+            "출처를 지어내지 않는다. 답은 한국어로.\n\n"
+            f"{FATAL_DEF}\n\n=== 스킬 문서 ===\n{skill}\n\n=== 사례집 ===\n{prec}")
+
+
+def critic_system(persona: str) -> str:
+    return (f"너는 데이터셋 설계를 검토하는 반박자다. 이번 관점: {persona}. "
+            "목표는 학습 데이터 명세에서 치명적 결함을 찾는 것이다. 칭찬이나 다듬기는 하지 않는다. "
+            "근거가 기억에 의존하면 그렇다고 밝힌다. 답은 한국어로.\n\n" + FATAL_DEF)
+
+
+def cell(x: str) -> str:
+    return str(x).replace("|", "/").replace("\n", " ")
+
+
+def history_table(rounds: list) -> str:
+    if not rounds:
+        return "없음"
+    lines = ["| 라운드 | 관점 | 치명적 주장 | 처리 | 판정 |", "|---|---|---|---|---|"]
+    for r in rounds:
+        fatal = "; ".join(x["title"] for x in r["fatal_claims"]) or "없음"
+        proc = "; ".join(f"{x['title']}: {'수용' if x['decision'] == 'accept' else '기각'} - {x['reason']}"
+                         for x in r["fatal_responses"]) or "-"
+        lines.append("| " + " | ".join(cell(c) for c in (r["round"], r["persona"], fatal, proc, r["verdict"])) + " |")
+    return "\n".join(lines)
+
+
+def precedent_table(prec: list) -> str:
+    lines = ["| 사례 | 비슷한 점·다른 점 | 데이터 구성 | 라벨 | 불균형 처리 | 출처 |", "|---|---|---|---|---|---|"]
+    for p in prec:
+        lines.append("| " + " | ".join(cell(p.get(k, "")) for k in
+                                        ("name", "similarity", "data", "labels", "imbalance", "source")) + " |")
+    return "\n".join(lines)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--brief", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--max-rounds", type=int, default=10)
+    ap.add_argument("--needed", type=int, default=3)
+    ap.add_argument("--key-env", default="ANTHROPIC_API_KEY", help="키가 든 환경 변수 이름")
+    ap.add_argument("--dry-run", action="store_true", help="API를 부르지 않고 프롬프트 조립만 확인")
+    args = ap.parse_args()
+
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    brief = Path(args.brief).read_text(encoding="utf-8")
+    key = os.environ.get(args.key_env)
+    if not key and sys.platform == "win32":
+        # 앱이 켜진 뒤 등록한 사용자·시스템 변수는 이 프로세스에 안 보이므로 레지스트리에서 직접 읽는다
+        import winreg  # noqa: PLC0415
+
+        for hive, path in ((winreg.HKEY_CURRENT_USER, "Environment"),
+                           (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")):
+            try:
+                with winreg.OpenKey(hive, path) as k:
+                    key = winreg.QueryValueEx(k, args.key_env)[0]
+                    break
+            except OSError:
+                continue
+    key = key.strip() if key else key  # 붙여 넣을 때 따라온 줄바꿈이 있으면 헤더가 깨져 "연결 오류"로 보인다
+    if not args.dry_run and not key:
+        print(f"환경 변수 {args.key_env}에 키가 없습니다.", file=sys.stderr)
+        sys.exit(2)
+    run = Runner(out, args.dry_run, key)
+    psys = planner_system()
+
+    print("1) 계획기: 사례 확인과 명세 초안", flush=True)
+    draft = run.call("planner", psys, "다음 학습 과제의 데이터셋을 설계하라. 비슷한 모델 사례를 3개 이상 확인해 근거로 쓴다.\n\n"
+                     f"=== 과제 설명 ===\n{brief}", DRAFT_SCHEMA, web=True, effort="high") or {
+        "decision": "(시험)", "job": "(시험)", "precedents": [], "spec": "(시험 명세)", "pilot": "(시험)"}
+    state = dict(draft)
+
+    rounds, streak, status = [], 0, "max_rounds"
+    for rnd in range(1, args.max_rounds + 1):
+        persona = PERSONAS[(rnd - 1) % len(PERSONAS)]
+        short = persona.split("(")[0]
+        print(f"2) 라운드 {rnd} ({short}): 반박자", flush=True)
+        crit = run.call("critic", critic_system(persona), (
+            f"## 모델이 하는 일\n{state['job']}\n\n## 비슷한 모델들의 근거\n{precedent_table(state['precedents'])}\n\n"
+            f"## 과제 설명(지금 데이터 측정 포함)\n{brief}\n\n## 현재 명세\n{state['spec']}\n\n"
+            f"## 지금까지의 반박 기록\n{history_table(rounds)}\n"
+            "기각된 주장을 다시 낼 수 있다. 다만 기각 근거를 반박하는 새 근거가 있어야 하고, reraises에 그 제목을 적는다.\n\n"
+            "할 일: 1) 근거로 든 모델이 정말 비슷한지 따져라. 2) 결함을 등급(FATAL/MAJOR/MINOR)과 함께 찾아라. "
+            "FATAL이 없으면 flaws에 FATAL을 넣지 말고 riskiest_assumption에 가장 위험한 가정을 적어라."),
+            CRITIC_SCHEMA, web=False, effort="high") or {"precedent_review": "", "flaws": [], "riskiest_assumption": ""}
+        fatal = [f for f in crit["flaws"] if f["severity"] == "FATAL"]
+
+        print(f"   계획기: 재반박·자기 반박(치명적 주장 {len(fatal)}개)", flush=True)
+        rev = run.call("planner", psys, (
+            f"## 현재 결정\n{state['decision']}\n\n## 현재 명세\n{state['spec']}\n\n## 과제 설명\n{brief}\n\n"
+            f"## 지금까지의 반박 기록\n{history_table(rounds)}\n\n"
+            f"## 이번 반박자({persona})의 검토\n{json.dumps(crit, ensure_ascii=False, indent=1)}\n\n"
+            "할 일:\n1) FATAL 주장마다 수용(명세를 고침) 또는 기각(구체적 근거: 숫자·사례·논리. '동의하지 않는다'만으로는 안 됨)을 정하라. "
+            "MAJOR/MINOR는 고칠 만하면 반영하되 responses에는 FATAL만 적는다.\n"
+            "2) 반박자가 놓친 치명적 결함을 네가 직접 찾아라. 네 명세에서 가장 약한 가정 하나를 골라 공격하되, "
+            "found_fatal=true는 위의 치명적 결함 정의(데이터셋 결정에 걸린 것)를 그대로 만족하고 지금 명세로는 모델이 실패하는 경우에만 쓴다. "
+            "주변 시스템 문제나 더 자세히 할 점은 found_fatal=false로 두고 description에 적는다.\n3) 고친 명세 전체를 spec에 넣어라.\n"
+            "4) decision에는 데이터셋 결정 한두 문장만 쓴다(라운드 진행 상황·판정은 쓰지 않는다)."),
+            REVISE_SCHEMA, web=True, effort="high") or {
+            "responses": [], "self_attack": {"weakest_assumption": "", "found_fatal": False, "description": ""},
+            "decision": state["decision"], "spec": state["spec"], "pilot": state["pilot"], "changelog": ""}
+        accepted = [r for r in rev["responses"] if r["decision"] == "accept"]
+        rejected_again = [f for f in fatal if f.get("reraises") and any(
+            r["title"] == f["title"] and r["decision"] == "reject" for r in rev["responses"])]
+        clean = not accepted and not rev["self_attack"]["found_fatal"]
+        streak = streak + 1 if clean else 0
+        rounds.append({"round": rnd, "persona": short, "fatal_claims": fatal, "fatal_responses": rev["responses"],
+                       "self_attack": rev["self_attack"], "verdict": "통과" if clean else "수정", "streak": streak,
+                       "changelog": rev["changelog"], "precedent_review": crit["precedent_review"]})
+        state.update(decision=rev["decision"], spec=rev["spec"], pilot=rev["pilot"])
+        print(f"   판정: {'통과' if clean else '수정'}(연속 통과 {streak})", flush=True)
+        if rejected_again:
+            status = "needs_user"
+            break
+        if streak >= args.needed:
+            status = "done"
+            break
+
+    write_report(out, state, rounds, status, brief)
+    (out / "usage.json").write_text(json.dumps(run.usage, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"끝: {status}, 라운드 {len(rounds)}번, 보고서 {out / 'report.md'}", flush=True)
+
+
+def write_report(out: Path, state: dict, rounds: list, status: str, brief: str):
+    status_text = {"done": "치명적 결함 없는 라운드 연속 달성", "max_rounds": "최대 라운드에 닿아 멈춤(풀리지 않은 쟁점 있음)",
+                   "needs_user": "같은 쟁점이 다시 기각되어 사용자 판단 필요"}[status]
+    lines = ["| 라운드 | 관점 | 치명적 주장 | 처리(수용/기각과 근거) | 자기 반박 | 판정 | 연속 통과 |",
+             "|---|---|---|---|---|---|---|"]
+    for r in rounds:
+        fatal = "; ".join(f["title"] for f in r["fatal_claims"]) or "없음"
+        proc = "; ".join(f"{x['title']}: {'수용' if x['decision'] == 'accept' else '기각'} - {x['reason']}"
+                         for x in r["fatal_responses"]) or "-"
+        sa = r["self_attack"]
+        selfa = ("치명적: " if sa["found_fatal"] else "") + (sa["description"] or sa["weakest_assumption"])
+        lines.append("| " + " | ".join(cell(c) for c in (r["round"], r["persona"], fatal, proc, selfa,
+                                                          r["verdict"], r["streak"])) + " |")
+    log_table = "\n".join(lines)
+    (out / "report.md").write_text(f"""# 데이터셋 설계
+
+상태: {status_text}
+
+## 결정 한 줄
+{state['decision']}
+
+## 모델이 하는 일
+{state['job']}
+
+## 비슷한 모델들의 데이터
+{precedent_table(state['precedents'])}
+
+## 과제 설명(사용자·측정)
+{brief}
+
+## 명세
+{state['spec']}
+
+## 반박 기록
+{log_table}
+
+## 남은 위험과 먼저 해 볼 작은 실험
+{state['pilot']}
+""", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
