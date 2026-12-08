@@ -1,0 +1,20 @@
+{
+    "from": "User",
+    "inherits": "0.12mm High Quality @BBL A1",
+    "initial_layer_flow_ratio": "1.03",
+    "initial_layer_infill_speed": [
+        "40"
+    ],
+    "name": "0.12mm High Quality @BBL A1 - 복사",
+    "print_extruder_id": [
+        "1"
+    ],
+    "print_extruder_variant": [
+        "Direct Drive Standard"
+    ],
+    "print_settings_id": "0.12mm High Quality @BBL A1 - 복사",
+    "skeleton_infill_density": "25%",
+    "skin_infill_density": "25%",
+    "sparse_infill_density": "25%",
+    "version": "2.8.0.6"
+}

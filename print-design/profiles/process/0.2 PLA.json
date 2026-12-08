@@ -1,0 +1,41 @@
+{
+    "bottom_shell_layers": "5",
+    "bottom_surface_pattern": "monotonicline",
+    "enable_support": "1",
+    "from": "User",
+    "inherits": "0.20mm Standard @BBL A1",
+    "initial_layer_line_width": "0.55",
+    "name": "0.2 PLA",
+    "overhang_2_4_speed": [
+        "30"
+    ],
+    "overhang_3_4_speed": [
+        "20"
+    ],
+    "overhang_totally_speed": [
+        "5"
+    ],
+    "prime_tower_infill_gap": "100%",
+    "prime_tower_rib_wall": "0",
+    "print_extruder_id": [
+        "1"
+    ],
+    "print_extruder_variant": [
+        "Direct Drive Standard"
+    ],
+    "print_settings_id": "0.2 PLA",
+    "reduce_crossing_wall": "1",
+    "sparse_infill_pattern": "zig-zag",
+    "support_base_pattern_spacing": "3",
+    "support_bottom_z_distance": "0.22",
+    "support_interface_pattern": "rectilinear",
+    "support_object_first_layer_gap": "0.22",
+    "support_on_build_plate_only": "1",
+    "support_top_z_distance": "0.22",
+    "thick_bridges": "1",
+    "top_color_penetration_layers": "6",
+    "top_shell_layers": "6",
+    "version": "2.7.0.8",
+    "wall_generator": "arachne",
+    "wall_loops": "3"
+}

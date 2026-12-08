@@ -1,0 +1,18 @@
+{
+    "filament_extruder_variant": [
+        "Direct Drive Standard"
+    ],
+    "filament_long_retractions_when_cut": [
+        "0"
+    ],
+    "filament_settings_id": [
+        "Bambu PLA Basic @BBL A1 - 기본"
+    ],
+    "from": "User",
+    "inherits": "Bambu PLA Basic @BBL A1",
+    "name": "Bambu PLA Basic @BBL A1 - 기본",
+    "nozzle_temperature": [
+        "210"
+    ],
+    "version": "2.7.0.8"
+}

@@ -1,0 +1,42 @@
+{
+    "bottom_color_penetration_layers": "5",
+    "bottom_shell_layers": "4",
+    "embedding_wall_into_infill": "1",
+    "enable_arc_fitting": "0",
+    "enable_support": "1",
+    "from": "User",
+    "independent_support_layer_height": "0",
+    "inherits": "0.20mm Standard @BBL A1",
+    "internal_solid_infill_line_width": "0.45",
+    "ironing_flow": "20%",
+    "name": "0.2 PETG",
+    "only_one_wall_first_layer": "1",
+    "prime_tower_infill_gap": "100%",
+    "prime_tower_rib_wall": "0",
+    "print_extruder_id": [
+        "1"
+    ],
+    "print_extruder_variant": [
+        "Direct Drive Standard"
+    ],
+    "print_settings_id": "0.2 PETG",
+    "raft_first_layer_expansion": "5",
+    "resolution": "0.01",
+    "seam_placement_away_from_overhangs": "1",
+    "sparse_infill_pattern": "gyroid",
+    "support_interface_pattern": "rectilinear_interlaced",
+    "support_interface_spacing": "0",
+    "support_interface_speed": [
+        "50"
+    ],
+    "support_line_width": "0.4",
+    "support_on_build_plate_only": "1",
+    "support_style": "tree_hybrid",
+    "support_threshold_angle": "45",
+    "support_top_z_distance": "0.25",
+    "tree_support_branch_diameter": "3",
+    "tree_support_branch_diameter_angle": "7",
+    "version": "2.7.0.8",
+    "wall_generator": "arachne",
+    "wall_loops": "3"
+}

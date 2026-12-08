@@ -1,0 +1,25 @@
+{
+    "enable_support": "1",
+    "from": "User",
+    "inherits": "0.16mm High Quality @BBL A1",
+    "name": "서포트 설정 0.16",
+    "print_extruder_id": [
+        "1"
+    ],
+    "print_extruder_variant": [
+        "Direct Drive Standard"
+    ],
+    "print_settings_id": "서포트 설정 0.16",
+    "raft_first_layer_density": "70%",
+    "raft_first_layer_expansion": "2",
+    "support_bottom_z_distance": "0.24",
+    "support_interface_pattern": "rectilinear_interlaced",
+    "support_interface_spacing": "0.1",
+    "support_interface_top_layers": "3",
+    "support_object_first_layer_gap": "0.35",
+    "support_object_xy_distance": "0.38",
+    "support_on_build_plate_only": "1",
+    "support_threshold_angle": "30",
+    "support_top_z_distance": "0.24",
+    "version": "2.8.0.6"
+}

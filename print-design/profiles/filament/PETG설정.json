@@ -1,0 +1,45 @@
+{
+    "fan_min_speed": [
+        "30"
+    ],
+    "filament_change_length": [
+        "15"
+    ],
+    "filament_change_length_nc": [
+        "15"
+    ],
+    "filament_cost": [
+        "15"
+    ],
+    "filament_density": [
+        "1.26"
+    ],
+    "filament_extruder_variant": [
+        "Direct Drive Standard"
+    ],
+    "filament_flow_ratio": [
+        "0.947"
+    ],
+    "filament_max_volumetric_speed": [
+        "18"
+    ],
+    "filament_prime_volume": [
+        "50"
+    ],
+    "filament_settings_id": [
+        "PETG설정"
+    ],
+    "first_x_layer_fan_speed": [
+        "30"
+    ],
+    "from": "User",
+    "inherits": "Generic PETG @BBL A1",
+    "name": "PETG설정",
+    "nozzle_temperature": [
+        "250"
+    ],
+    "nozzle_temperature_initial_layer": [
+        "245"
+    ],
+    "version": "2.7.0.8"
+}
