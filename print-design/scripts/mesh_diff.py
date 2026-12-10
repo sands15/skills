@@ -4,6 +4,11 @@
   python mesh_diff.py old.3mf new.3mf            (objects are matched by name; each object's parts are merged)
   python mesh_diff.py old.stl new.stl
   python mesh_diff.py a.stl b.stl --measure      (no comparison: just size, volume and whether each mesh is a closed solid)
+  python mesh_diff.py source.stl mine.stl --move -91.27 0 45.5 --zone -221 -5.6 -7.75 8.9 5.9 91
+                                                 (a feature copied from a source model: move the source into your frame,
+                                                  compare only inside the box the mating part sweeps through, e.g. the laptop
+                                                  and its feet sliding into a slot; every piece where YOUR model is solid but
+                                                  the source is open is listed: that is where the mating part can hit)
 
 For every object it prints the volume before and after, how much material was added and removed and WHERE (bounding box of
 the added / removed material, in the object's own coordinates). Use it after modifying an existing model to prove that only
@@ -99,7 +104,13 @@ def box(m):
 def main():
     try: sys.stdout.reconfigure(encoding='utf-8')
     except Exception: pass
-    files = [a for a in sys.argv[1:] if not a.startswith('--')]
+    argv, files, move, zone = sys.argv[1:], [], None, None
+    i = 0
+    while i < len(argv):
+        if argv[i] == '--move': move = [float(v) for v in argv[i + 1:i + 4]]; i += 4
+        elif argv[i] == '--zone': zone = [float(v) for v in argv[i + 1:i + 7]]; i += 7
+        elif argv[i].startswith('--'): i += 1
+        else: files.append(argv[i]); i += 1
     if '--measure' in sys.argv:
         for fn in files:
             for nm, parts in load(fn).items():
@@ -113,6 +124,11 @@ def main():
         if nm not in B: print('ONLY IN OLD : %s' % nm); changed += 1; continue
         a, ba = build(A[nm]); b, bb = build(B[nm])
         if ba or bb: print('CANNOT COMPARE: %s (%d old / %d new part(s) are not closed solids)' % (nm, ba, bb)); changed += 1; continue
+        if move: a = a.translate(tuple(move))
+        if zone:
+            x0, x1, y0, y1, z0, z1 = zone
+            zb = m3d.Manifold.cube((x1 - x0, y1 - y0, z1 - z0)).translate((x0, y0, z0)); a, b = a ^ zb, b ^ zb
+            print('compared only inside the zone ' + box(zb))
         add, rem = b - a, a - b
         va, vr = add.volume(), rem.volume()
         if va < 0.05 and vr < 0.05:
@@ -120,6 +136,9 @@ def main():
         changed += 1
         print('CHANGED     : %s   %.1f -> %.1f mm3' % (nm[:50], a.volume(), b.volume()))
         if va >= 0.05: print('     added   %8.2f mm3 in %s' % (va, box(add)))
+        if zone and va >= 0.05:
+            for pc in sorted([q for q in add.decompose() if q.volume() >= 0.5], key=lambda q: -q.volume())[:8]:
+                print('        piece %8.2f mm3 in %s   <- new is solid where the old is open: can the mating part hit here?' % (pc.volume(), box(pc)))
         if vr >= 0.05: print('     removed %8.2f mm3 in %s' % (vr, box(rem)))
     for nm in B:
         if nm not in A: print('ONLY IN NEW : %s' % nm); changed += 1
