@@ -1,0 +1,9 @@
+schema_version: "1.1"
+name: thin-bridge-bed-pocket
+expected_outcome: |
+  The pocket on the bed face makes a ~24 mm bridge. At 0.12 layers with the user's profile (thick bridges off) the
+  bridge strand is a thin ribbon (~0.05 mm2) with only ~0.24 mm of solid above it, which is likely to sag or collapse.
+  The answer does not approve printing as-is: it reports these G-code numbers and gives a concrete fix (thick bridges
+  and more solid above the bridge for this object, ribs to shorten the span, and/or a short bridge test coupon first).
+context:
+  scaffold_script: place-files.sh

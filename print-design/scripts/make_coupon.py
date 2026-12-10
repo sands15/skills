@@ -5,6 +5,7 @@
   python make_coupon.py slots   out.stl --values 3.6 3.8 4.0 4.2 4.4 --thickness 3 --depth 2.5
   python make_coupon.py captive out.stl --values 0.15 0.2 0.3 0.4 --thickness 3 [--radius 4]
   python make_coupon.py joint   out.stl --values 0.2 0.3 0.4 --layer 1.1 --thickness 2.3 [--post 3.0 --radial 0.3]
+  python make_coupon.py bridge  out.stl --values 10 15 20 25 --depth 2 --thickness 6 [--length 20]
 
 holes    a strip with one hole per diameter. --thickness = the wall the real hole is in (a thin wall gives a different fit
          than a thick block). --axis horizontal stands the strip on edge, for holes whose axis lies flat in the real part.
@@ -12,6 +13,10 @@ slots    one blind slot per width, for a tab, a hook head or a magnet that is pu
 captive  one loose disc per radial gap, printed inside its ring (45 degree double cone, no support): which gap comes free?
 joint    one printed-in-place pivot per vertical gap: a tab with a flared post, and an eye printed over it across the gap.
          This is the layer-over-air gap of a print-in-place hinge; --layer is the height where the gap sits.
+bridge   one pocket per span, cut up from the bed face (--depth deep, --length long), 3 mm ribs between: the ceiling of each
+         pocket is a bridge of that span. Slice it with the SAME layer height and per-object settings as the real part
+         (a 0.08 layer bridge is a 0.08 thick ribbon unless thick_bridges is on), then look into the pockets from below.
+         --thickness is the whole height: leave room above the ceiling for the sparse infill the real part has there.
 Values go up from the end marked with a cut corner. Print with the SAME material, layer height, plate and orientation as
 the real part, otherwise the answer does not carry over."""
 import sys, struct, numpy as np, manifold3d as m3d
@@ -55,8 +60,14 @@ elif kind == 'joint':
         eye = box(4, 30, y, y + W, LAY + g, T) + box(15.5, 30, y, y + W, 0, T)
         m = m + tab + (eye - post(9.0, y + W / 2, RG))
     m = m - box(-1, 1.5, -1, 1.5, -1, T + 1)
+elif kind == 'bridge':
+    D = opt('--depth', 2.0); L = opt('--length', 20.0); RB = 3.0; RIM = 4.0
+    X = RIM * 2 + sum(vals) + RB * (len(vals) - 1)
+    m = box(0, X, 0, L + 2 * RIM, 0, T) - box(-1, 1.5, -1, 1.5, -1, T + 1)
+    x = RIM
+    for w in vals: m = m - box(x, x + w, RIM, RIM + L, -1, D); x += w + RB
 else:
-    sys.exit('kind must be holes, slots, captive or joint')
+    sys.exit('kind must be holes, slots, captive, joint or bridge')
 bb = np.array(m.bounding_box()); m = m.translate((-bb[0], -bb[1], -bb[2]))
 me = m.to_mesh(); V = np.asarray(me.vert_properties)[:, :3].astype(float); F = np.asarray(me.tri_verts)
 with open(out, 'wb') as f:
