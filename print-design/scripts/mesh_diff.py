@@ -8,7 +8,9 @@
                                                  (a feature copied from a source model: move the source into your frame,
                                                   compare only inside the box the mating part sweeps through, e.g. the laptop
                                                   and its feet sliding into a slot; every piece where YOUR model is solid but
-                                                  the source is open is listed: that is where the mating part can hit)
+                                                  the source is open is listed: that is where the mating part can hit;
+                                                  pieces where YOURS is open but the source is solid are listed too: check each
+                                                  is a cut you meant, a leftover of an earlier approximation shows up there)
 
 For every object it prints the volume before and after, how much material was added and removed and WHERE (bounding box of
 the added / removed material, in the object's own coordinates). Use it after modifying an existing model to prove that only
@@ -140,6 +142,9 @@ def main():
             for pc in sorted([q for q in add.decompose() if q.volume() >= 0.5], key=lambda q: -q.volume())[:8]:
                 print('        piece %8.2f mm3 in %s   <- new is solid where the old is open: can the mating part hit here?' % (pc.volume(), box(pc)))
         if vr >= 0.05: print('     removed %8.2f mm3 in %s' % (vr, box(rem)))
+        if zone and vr >= 0.05:
+            for pc in sorted([q for q in rem.decompose() if q.volume() >= 0.5], key=lambda q: -q.volume())[:8]:
+                print('        piece %8.2f mm3 in %s   <- new is open where the old is solid: meant to cut here, or left over?' % (pc.volume(), box(pc)))
     for nm in B:
         if nm not in A: print('ONLY IN NEW : %s' % nm); changed += 1
     print('%d object(s) differ' % changed)
